@@ -26,6 +26,13 @@
                     "password": "Password"
                 }
             },
+            "tfa": {
+                "title": "Two-factor code",
+                "description": "Sdui has just sent a code to **{username}** (usually by e-mail). Enter it here. It is only needed once: afterwards Home Assistant renews the login automatically.",
+                "data": {
+                    "tfa_code": "Code"
+                }
+            },
             "students": {
                 "title": "Choose students",
                 "description": "Each student gets a device with a timetable calendar and sensors for lessons, substitutions and school start/end.",
@@ -48,6 +55,13 @@
                 "data_description": {
                     "slink": "Slink of the school (part of the address of its Sdui login page, e.g. my-school)."
                 }
+            },
+            "reauth_tfa": {
+                "title": "Two-factor code",
+                "description": "Sdui has just sent a new code to **{username}** (usually by e-mail). Enter it to renew the login.",
+                "data": {
+                    "tfa_code": "Code"
+                }
             }
         },
         "error": {
@@ -57,7 +71,8 @@
             "no_students": "Please select at least one student.",
             "invalid_student": "No access to the timetable of an entered id. Please check the id.",
             "school_not_found": "No school found. Try another part of the name or the city.",
-            "search_too_short": "Please enter at least 3 characters."
+            "search_too_short": "Please enter at least 3 characters.",
+            "invalid_code": "The code was not accepted. Please check it or start again to get a new code."
         },
         "abort": {
             "already_configured": "This Sdui account is already set up.",

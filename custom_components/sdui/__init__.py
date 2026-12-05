@@ -11,6 +11,7 @@ from .api import SduiApiClient
 from .const import (
     CONF_HIDDEN_COURSES,
     CONF_PASSWORD,
+    CONF_REFRESH_COOKIE,
     CONF_SLINK,
     CONF_STRIP_CLASS,
     CONF_STUDENTS,
@@ -29,10 +30,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SduiConfigEntry) -> bool
     """Set up Sdui from a config entry."""
 
     @callback
-    def _store_token(token: str) -> None:
-        """Persist a renewed token so a restart within its lifetime needs no login."""
+    def _store_token(token: str, refresh_cookie: str | None) -> None:
+        """Persist a renewed token so a restart within its lifetime needs no login.
+
+        The refresh cookie of a 2FA login rotates with every refresh and must be
+        kept, otherwise the next renewal would need a new 2FA code.
+        """
         hass.config_entries.async_update_entry(
-            entry, data={**entry.data, CONF_TOKEN: token}
+            entry,
+            data={**entry.data, CONF_TOKEN: token, CONF_REFRESH_COOKIE: refresh_cookie},
         )
 
     client = SduiApiClient(
@@ -41,6 +47,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SduiConfigEntry) -> bool
         token_callback=_store_token,
     )
     client.set_token(entry.data.get(CONF_TOKEN))
+    client.set_refresh_cookie(entry.data.get(CONF_REFRESH_COOKIE))
 
     coordinator = SduiCoordinator(
         hass,
