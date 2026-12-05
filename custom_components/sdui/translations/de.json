@@ -26,6 +26,13 @@
                     "password": "Passwort"
                 }
             },
+            "tfa": {
+                "title": "Bestätigungscode",
+                "description": "Sdui hat gerade einen Code an **{username}** geschickt (meist per E-Mail). Bitte hier eingeben. Das ist nur einmal nötig: danach erneuert Home Assistant die Anmeldung selbst.",
+                "data": {
+                    "tfa_code": "Code"
+                }
+            },
             "students": {
                 "title": "Schüler auswählen",
                 "description": "Jeder Schüler bekommt ein eigenes Gerät mit Stundenplan-Kalender und Sensoren für Stunden, Vertretungen und Unterrichtsbeginn/-ende.",
@@ -48,6 +55,13 @@
                 "data_description": {
                     "slink": "Kurzname der Schule (Teil der Adresse ihrer Sdui-Login-Seite, z. B. meine-schule)."
                 }
+            },
+            "reauth_tfa": {
+                "title": "Bestätigungscode",
+                "description": "Sdui hat gerade einen neuen Code an **{username}** geschickt (meist per E-Mail). Bitte eingeben, um die Anmeldung zu erneuern.",
+                "data": {
+                    "tfa_code": "Code"
+                }
             }
         },
         "error": {
@@ -57,7 +71,8 @@
             "no_students": "Bitte mindestens einen Schüler auswählen.",
             "invalid_student": "Kein Zugriff auf den Stundenplan einer eingetragenen ID. Bitte ID prüfen.",
             "school_not_found": "Keine Schule gefunden. Bitte einen anderen Teil des Namens oder den Ort versuchen.",
-            "search_too_short": "Bitte mindestens 3 Zeichen eingeben."
+            "search_too_short": "Bitte mindestens 3 Zeichen eingeben.",
+            "invalid_code": "Der Code wurde nicht akzeptiert. Bitte prüfen oder neu starten, um einen neuen Code zu bekommen."
         },
         "abort": {
             "already_configured": "Dieser Sdui-Account ist bereits eingerichtet.",

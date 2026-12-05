@@ -64,10 +64,21 @@ class LoginResult:
     access_token: str
     refresh_token: str | None = None
     token_url: str | None = None
+    # Classic login: "refresh_token-<uuid>=<value>" cookie for POST /auth/refresh
+    refresh_cookie: str | None = None
 
 
 class SduiAuthError(Exception):
     """Raised on 401/403 responses or invalid credentials."""
+
+
+class SduiTfaRequired(SduiAuthError):
+    """The classic login needs a 2FA code; Sdui has just sent it (e.g. by e-mail)."""
+
+    def __init__(self, mode: str) -> None:
+        """Remember how the code was sent."""
+        super().__init__(f"Two-factor code required ({mode})")
+        self.mode = mode
 
 
 class SduiApiError(Exception):
@@ -187,29 +198,99 @@ async def async_find_school(session: aiohttp.ClientSession, slink: str) -> dict:
         raise SduiApiError(f"Network error: {exc}") from exc
 
 
+REFRESH_COOKIE_PREFIX = "refresh_token"
+
+
+def _refresh_cookie(resp: aiohttp.ClientResponse) -> str | None:
+    """Return "name=value" of the refresh_token-<uuid> cookie a response sets."""
+    for raw in resp.headers.getall("Set-Cookie", []):
+        name_value = raw.split(";", 1)[0].strip()
+        name, sep, value = name_value.partition("=")
+        if sep and value and name.startswith(REFRESH_COOKIE_PREFIX):
+            return name_value
+    return None
+
+
+def _refresh_uuid(cookie: str) -> str:
+    """The user uuid is part of the cookie name: refresh_token-<uuid>=..."""
+    return cookie.split("=", 1)[0][len(REFRESH_COOKIE_PREFIX) :].lstrip("-")
+
+
 async def _login_password(
-    session: aiohttp.ClientSession, slink: str, username: str, password: str
-) -> str:
-    """Classic Sdui login with username/e-mail and password."""
+    session: aiohttp.ClientSession,
+    slink: str,
+    username: str,
+    password: str,
+    tfa_code: str | None = None,
+) -> LoginResult:
+    """Classic Sdui login with username/e-mail and password.
+
+    Accounts with two-factor authentication first get {"tfa_mode": "email"}
+    and a code by e-mail; the same request with "token": <code> then
+    returns the access token.
+    """
+    payload = {
+        "identifier": username,
+        "password": password,
+        "slink": slink,
+        "showError": True,
+    }
+    if tfa_code:
+        payload["token"] = tfa_code.strip()
     async with session.post(
-        f"{API_BASE}/auth/login",
-        json={
-            "identifier": username,
-            "password": password,
-            "slink": slink,
-            "showError": True,
-        },
-        headers=HEADERS,
+        f"{API_BASE}/auth/login", json=payload, headers=HEADERS
     ) as resp:
         if resp.status in (400, 401, 403, 422):
             raise SduiAuthError(f"Login rejected. Status: {resp.status}")
         if resp.status != 200:
             raise SduiApiError(f"Login failed with status {resp.status}")
         body = await resp.json()
-    token = (body.get("data") or {}).get("access_token") or body.get("access_token")
+        cookie = _refresh_cookie(resp)
+    data = body.get("data") or {}
+    token = data.get("access_token") or body.get("access_token")
     if not token:
+        if tfa_mode := data.get("tfa_mode"):
+            if tfa_code:
+                # Code sent but no token: Sdui did not accept the code
+                raise SduiAuthError("Two-factor code rejected")
+            raise SduiTfaRequired(str(tfa_mode))
         raise SduiApiError("Login succeeded but no access token was returned")
-    return token
+    _LOGGER.debug("Password login ok, refresh cookie received: %s", cookie is not None)
+    return LoginResult(token, refresh_cookie=cookie)
+
+
+async def async_refresh_cookie(cookie: str) -> LoginResult:
+    """Renew the token of a classic login with its refresh_token cookie.
+
+    sdui.app sends this request without Authorization header. Sdui rotates
+    the cookie (90 days) with every refresh, so it never runs out as long
+    as the token is renewed regularly.
+    """
+    # Own session without cookie jar: the cookie is sent explicitly
+    async with aiohttp.ClientSession(
+        cookie_jar=aiohttp.DummyCookieJar(), timeout=TIMEOUT
+    ) as session:
+        try:
+            async with session.post(
+                f"{API_BASE}/auth/refresh",
+                json={"uuid": _refresh_uuid(cookie)},
+                headers={**HEADERS, "Cookie": cookie},
+            ) as resp:
+                if resp.status in (400, 401, 403):
+                    text = await resp.text()
+                    raise SduiAuthError(
+                        f"Refresh rejected. Status {resp.status}: {text[:120]}"
+                    )
+                if resp.status != 200:
+                    raise SduiApiError(f"Refresh failed with status {resp.status}")
+                body = await resp.json()
+                new_cookie = _refresh_cookie(resp)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise SduiApiError(f"Network error: {exc}") from exc
+    token = (body.get("data") or {}).get("access_token")
+    if not token:
+        raise SduiApiError("Refresh succeeded but no access token was returned")
+    return LoginResult(token, refresh_cookie=new_cookie or cookie)
 
 
 def _find_issuer(school: dict) -> str | None:
@@ -361,10 +442,13 @@ async def async_refresh(
     return result
 
 
-async def async_login(slink: str, username: str, password: str) -> LoginResult:
+async def async_login(
+    slink: str, username: str, password: str, tfa_code: str | None = None
+) -> LoginResult:
     """Log in with school slink + credentials and return the tokens.
 
     Keycloak (OIDC) if the school has a realm, else the classic password login.
+    Raises SduiTfaRequired if the classic login needs a 2FA code (tfa_code).
     """
     # Own session: the login flows rely on cookies, which must not leak
     # into Home Assistant's shared client session.
@@ -381,9 +465,7 @@ async def async_login(slink: str, username: str, password: str) -> LoginResult:
                 _LOGGER.debug("Using Keycloak login: %s", issuer)
                 return await _login_keycloak(session, issuer, username, password)
             _LOGGER.debug("No Keycloak realm in school data, using password login")
-            return LoginResult(
-                await _login_password(session, slink, username, password)
-            )
+            return await _login_password(session, slink, username, password, tfa_code)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise SduiApiError(f"Network error: {exc}") from exc
 
@@ -396,13 +478,15 @@ class SduiApiClient:
         session: aiohttp.ClientSession,
         credentials: tuple[str, str, str],
         login: LoginResult | None = None,
-        token_callback: Callable[[str], Awaitable[None] | None] | None = None,
+        token_callback: Callable[[str, str | None], Awaitable[None] | None]
+        | None = None,
     ) -> None:
         """Initialize the API client.
 
         credentials: (slink, username, password) for (re-)login.
         login: result of a login that was already done (e.g. in the config flow).
-        token_callback: called with a freshly obtained token (for persisting).
+        token_callback: called with (token, refresh cookie) after a renewal
+            (for persisting).
         """
         self._session = session
         self._credentials = credentials
@@ -411,6 +495,7 @@ class SduiApiClient:
         self._token: str | None = None
         self._refresh_token: str | None = None
         self._token_url: str | None = None
+        self._refresh_cookie: str | None = None
         if login is not None:
             self._apply(login)
 
@@ -419,15 +504,25 @@ class SduiApiClient:
         """Return the current Bearer token."""
         return self._token
 
+    @property
+    def refresh_cookie(self) -> str | None:
+        """Return the refresh cookie of a classic login (rotates on refresh)."""
+        return self._refresh_cookie
+
     def set_token(self, token: str | None) -> None:
         """Use a stored token (it is renewed automatically when expired)."""
         self._token = token
+
+    def set_refresh_cookie(self, cookie: str | None) -> None:
+        """Use a stored refresh cookie of a classic (2FA) login."""
+        self._refresh_cookie = cookie
 
     def _apply(self, result: LoginResult) -> None:
         """Take over tokens from a login or refresh."""
         self._token = result.access_token
         self._refresh_token = result.refresh_token
         self._token_url = result.token_url
+        self._refresh_cookie = result.refresh_cookie or self._refresh_cookie
 
     def _auth_headers(self) -> dict:
         """Return headers including Authorization."""
@@ -455,12 +550,22 @@ class SduiApiClient:
                     _LOGGER.debug("Token renewed with refresh token")
                 except SduiAuthError as exc:
                     _LOGGER.debug("Refresh token rejected (%s), logging in again", exc)
+            if result is None and self._refresh_cookie:
+                try:
+                    result = await async_refresh_cookie(self._refresh_cookie)
+                    _LOGGER.debug("Token renewed with refresh cookie")
+                except SduiAuthError as exc:
+                    # A new login needs a fresh 2FA code -> reauth
+                    _LOGGER.warning("Sdui refresh cookie rejected: %s", exc)
+                    self._refresh_cookie = None
             if result is None:
                 _LOGGER.debug("Logging in to Sdui to obtain a new token")
                 result = await async_login(*self._credentials)
             self._apply(result)
             if self._token_callback is not None:
-                callback_result = self._token_callback(self._token)
+                callback_result = self._token_callback(
+                    self._token, self._refresh_cookie
+                )
                 if callback_result is not None:
                     await callback_result
 

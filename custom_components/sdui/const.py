@@ -13,6 +13,9 @@ FETCH_DAYS = 14
 PAST_DAYS = 7  # calendar shows the last week too
 
 CONF_TOKEN = "token"
+# Classic login with 2FA: refresh_token-<uuid> cookie, rotated on every refresh
+CONF_REFRESH_COOKIE = "refresh_cookie"
+CONF_TFA_CODE = "tfa_code"  # setup/reauth form only, never stored
 CONF_SLINK = "slink"
 CONF_SCHOOL = "school"  # search term in the setup form
 CONF_USERNAME = "username"

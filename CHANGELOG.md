@@ -4,6 +4,15 @@ Versioning follows [SemVer](https://semver.org/). The version in
 `custom_components/sdui/manifest.json` must match the release tag (`v1.0.0` ↔ `1.0.0`,
 `v1.0.0b1` ↔ `1.0.0b1` for betas; publish betas as GitHub pre-release).
 
+## Unreleased
+
+- Classic login: support for Sdui's e-mail two-factor authentication. If Sdui answers the
+  login with `tfa_mode`, the setup and re-authentication dialogs ask for the code that
+  Sdui sends by e-mail.
+- Classic login: the token (valid 48 h) is renewed with Sdui's `refresh_token-<uuid>`
+  cookie (`POST /auth/refresh`, like sdui.app), so 2FA accounts need the code only once.
+  The cookie (90 days, rotated on every refresh) is stored in the config entry.
+
 ## 1.0.0b4 (beta)
 
 - Options: hide courses per student (e.g. parallel religion groups) – applies to calendar, sensors and notifications

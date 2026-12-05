@@ -25,6 +25,7 @@ from .api import (
     SduiApiClient,
     SduiApiError,
     SduiAuthError,
+    SduiTfaRequired,
     async_find_school,
     async_login,
     async_search_schools,
@@ -35,10 +36,12 @@ from .const import (
     CONF_EXTRA_IDS,
     CONF_HIDDEN_COURSES,
     CONF_PASSWORD,
+    CONF_REFRESH_COOKIE,
     CONF_SCHOOL,
     CONF_SLINK,
     CONF_STRIP_CLASS,
     CONF_STUDENTS,
+    CONF_TFA_CODE,
     CONF_TOKEN,
     CONF_USERNAME,
     DOMAIN,
@@ -200,9 +203,12 @@ async def _async_students_from_input(
 
 
 async def _async_login(
-    hass: HomeAssistant, user_input: Mapping[str, Any]
+    hass: HomeAssistant, user_input: Mapping[str, Any], tfa_code: str | None = None
 ) -> tuple[dict[str, Any], dict, SduiApiClient]:
-    """Log in and return (entry data, /users/self, client). Raises Sdui errors."""
+    """Log in and return (entry data, /users/self, client). Raises Sdui errors.
+
+    Raises SduiTfaRequired if the account needs a 2FA code (sent by Sdui).
+    """
     slink = normalize_slink(user_input[CONF_SLINK])
     username = user_input[CONF_USERNAME].strip()
     password = user_input[CONF_PASSWORD]
@@ -210,7 +216,7 @@ async def _async_login(
     client = SduiApiClient(
         async_get_clientsession(hass),
         credentials,
-        login=await async_login(*credentials),
+        login=await async_login(*credentials, tfa_code=tfa_code),
     )
     self_user = await _async_fetch_account(client)
     data = {
@@ -219,8 +225,12 @@ async def _async_login(
         CONF_PASSWORD: password,
         CONF_ACCOUNT_ID: str(self_user["id"]),
         CONF_TOKEN: client.token,
+        CONF_REFRESH_COOKIE: client.refresh_cookie,
     }
     return data, self_user, client
+
+
+TFA_SCHEMA = vol.Schema({vol.Required(CONF_TFA_CODE): str})
 
 
 def _error_key(exc: Exception) -> str:
@@ -249,6 +259,8 @@ class SduiConfigFlow(ConfigFlow, domain=DOMAIN):
         self._schools: dict[str, str] = {}
         self._term = ""
         self._slink = ""
+        # Credentials waiting for the 2FA code
+        self._pending: dict[str, Any] = {}
 
     async def async_step_user(self, user_input=None) -> ConfigFlowResult:
         """Search the school by name, city or slink."""
@@ -312,19 +324,18 @@ class SduiConfigFlow(ConfigFlow, domain=DOMAIN):
         """Login with username and password at the chosen school."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            login_input = {**user_input, CONF_SLINK: self._slink}
             try:
                 data, self_user, self._client = await _async_login(
-                    self.hass, {**user_input, CONF_SLINK: self._slink}
+                    self.hass, login_input
                 )
+            except SduiTfaRequired:
+                self._pending = login_input
+                return await self.async_step_tfa()
             except Exception as exc:  # noqa: BLE001
                 errors["base"] = _error_key(exc)
             else:
-                await self.async_set_unique_id(data[CONF_ACCOUNT_ID])
-                self._abort_if_unique_id_configured()
-                self._data = data
-                self._available = _students_of(self_user)
-                self._title = f"Sdui {_user_name(self_user)}"
-                return await self.async_step_students()
+                return await self._async_logged_in(data, self_user)
 
         return self.async_show_form(
             step_id="credentials",
@@ -340,6 +351,37 @@ class SduiConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"school": self._schools.get(self._slink, self._slink)},
         )
 
+    async def async_step_tfa(self, user_input=None) -> ConfigFlowResult:
+        """Ask for the 2FA code Sdui has just sent by e-mail."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                data, self_user, self._client = await _async_login(
+                    self.hass, self._pending, tfa_code=user_input[CONF_TFA_CODE]
+                )
+            except SduiAuthError as exc:
+                _LOGGER.debug("Sdui 2FA code rejected: %s", exc)
+                errors["base"] = "invalid_code"
+            except Exception as exc:  # noqa: BLE001
+                errors["base"] = _error_key(exc)
+            else:
+                return await self._async_logged_in(data, self_user)
+        return self.async_show_form(
+            step_id="tfa",
+            data_schema=TFA_SCHEMA,
+            errors=errors,
+            description_placeholders={"username": self._pending.get(CONF_USERNAME, "")},
+        )
+
+    async def _async_logged_in(self, data: dict[str, Any], self_user: dict) -> ConfigFlowResult:
+        """Continue after a successful login (with or without 2FA)."""
+        await self.async_set_unique_id(data[CONF_ACCOUNT_ID])
+        self._abort_if_unique_id_configured()
+        self._data = data
+        self._available = _students_of(self_user)
+        self._title = f"Sdui {_user_name(self_user)}"
+        return await self.async_step_students()
+
     async def async_step_students(self, user_input=None) -> ConfigFlowResult:
         """Choose the students (children of a parent account)."""
         errors: dict[str, str] = {}
@@ -353,7 +395,11 @@ class SduiConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_student"
             else:
                 if students:
-                    data = {**self._data, CONF_TOKEN: self._client.token}
+                    data = {
+                        **self._data,
+                        CONF_TOKEN: self._client.token,
+                        CONF_REFRESH_COOKIE: self._client.refresh_cookie,
+                    }
                     return self.async_create_entry(
                         title=self._title, data={**data, CONF_STUDENTS: students}
                     )
@@ -375,14 +421,13 @@ class SduiConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 data, _, _ = await _async_login(self.hass, user_input)
+            except SduiTfaRequired:
+                self._pending = dict(user_input)
+                return await self.async_step_reauth_tfa()
             except Exception as exc:  # noqa: BLE001
                 errors["base"] = _error_key(exc)
             else:
-                await self.async_set_unique_id(data[CONF_ACCOUNT_ID])
-                self._abort_if_unique_id_mismatch(reason="wrong_account")
-                return self.async_update_reload_and_abort(
-                    entry, data={**entry.data, **data}
-                )
+                return await self._async_reauth_done(data)
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -390,6 +435,35 @@ class SduiConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={"account": entry.title},
         )
+
+    async def async_step_reauth_tfa(self, user_input=None) -> ConfigFlowResult:
+        """Ask for the 2FA code during re-authentication."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                data, _, _ = await _async_login(
+                    self.hass, self._pending, tfa_code=user_input[CONF_TFA_CODE]
+                )
+            except SduiAuthError as exc:
+                _LOGGER.debug("Sdui 2FA code rejected: %s", exc)
+                errors["base"] = "invalid_code"
+            except Exception as exc:  # noqa: BLE001
+                errors["base"] = _error_key(exc)
+            else:
+                return await self._async_reauth_done(data)
+        return self.async_show_form(
+            step_id="reauth_tfa",
+            data_schema=TFA_SCHEMA,
+            errors=errors,
+            description_placeholders={"username": self._pending.get(CONF_USERNAME, "")},
+        )
+
+    async def _async_reauth_done(self, data: dict[str, Any]) -> ConfigFlowResult:
+        """Store the renewed login in the existing entry."""
+        entry = self._get_reauth_entry()
+        await self.async_set_unique_id(data[CONF_ACCOUNT_ID])
+        self._abort_if_unique_id_mismatch(reason="wrong_account")
+        return self.async_update_reload_and_abort(entry, data={**entry.data, **data})
 
     @staticmethod
     @callback
