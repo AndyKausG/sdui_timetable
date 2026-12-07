@@ -83,7 +83,7 @@ SENSORS: tuple[SduiSensorDescription, ...] = (
         key="lessons_today",
         translation_key="lessons_today",
         icon="mdi:calendar-today",
-        value_fn=lambda t: len(t.held(_today())),
+        value_fn=lambda t: t.held_slots(_today()),
         attr_fn=lambda t: _day_attrs(t, _today()),
     ),
     SduiSensorDescription(
