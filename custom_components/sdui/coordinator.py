@@ -176,6 +176,17 @@ class StudentTimetable:
         """Lessons of a day that take place (substitutions included)."""
         return [l for l in self.day(day) if not is_cancelled(l)]
 
+    def held_slots(self, day: date | None) -> int:
+        """Number of distinct timeslots of a day that take place.
+
+        The API can return several entries for the same period (e.g. the
+        original lesson next to its substitution); they count as one hour.
+        """
+        return len({
+            (l.get("begins_at"), l.get("ends_at")) if l.get("begins_at") else ("id", l.get("id"))
+            for l in self.held(day)
+        })
+
     def changes(self, day: date | None) -> list[dict]:
         """Substitutions and cancellations of a day."""
         return [l for l in self.day(day) if is_change(l)]
